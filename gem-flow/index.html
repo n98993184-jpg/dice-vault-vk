@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#041510">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <title>Gem Flow: Hexa Sort</title>
+  <link rel="stylesheet" href="src/styles.css">
+  <!-- PLATFORM_SDK_SCRIPT -->
+  <script src="https://unpkg.com/@vkontakte/vk-bridge/dist/browser.min.js"></script>
+  <!-- /PLATFORM_SDK_SCRIPT -->
+</head>
+<body>
+  <div id="app" class="app-shell" data-theme="emerald">
+    <div class="bg-pattern" aria-hidden="true"></div>
+    <div class="bg-vignette" aria-hidden="true"></div>
+
+    <!-- TOP HUD -->
+    <header class="hud-top">
+      <div class="hud-left">
+        <div id="level-pill" class="pill pill-level">LV 1</div>
+        <div class="pill pill-coins" id="coins-pill" title="Coins">
+          <span class="coin-gem" aria-hidden="true">◈</span>
+          <span id="hud-coins">0</span>
+        </div>
+      </div>
+
+      <div class="hud-right">
+        <button id="btn-invite" class="icon-btn viral-btn hidden" type="button" aria-label="Invite">
+          <span aria-hidden="true">👥</span>
+        </button>
+        <button id="btn-favorite" class="icon-btn viral-fav hidden" type="button" aria-label="Favorite">
+          <span aria-hidden="true">⭐</span>
+          <span id="fav-dot" class="notif-dot"></span>
+        </button>
+        <button id="btn-daily" class="icon-btn" type="button" aria-label="Daily">
+          <span aria-hidden="true">🎁</span>
+          <span id="daily-dot" class="notif-dot hidden"></span>
+        </button>
+        <button id="btn-themes" class="icon-btn" type="button" aria-label="Themes">
+          <span aria-hidden="true">🎨</span>
+        </button>
+        <button id="btn-top" class="icon-btn" type="button" aria-label="Leaderboard">
+          <span aria-hidden="true">🏆</span>
+        </button>
+        <div class="lang-wrap">
+          <button id="btn-lang" class="icon-btn lang-btn" type="button" aria-label="Language">
+            <span id="lang-label">EN</span>
+          </button>
+          <div id="lang-menu" class="lang-menu hidden" role="menu"></div>
+        </div>
+        <button id="btn-mute" class="icon-btn" type="button" aria-label="Mute">
+          <span id="mute-icon" aria-hidden="true">🔊</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- GOAL PROGRESS & SCORE BAR -->
+    <section class="goal-bar" aria-label="Level Progress">
+      <div class="goal-info">
+        <span class="goal-icon" aria-hidden="true">💎</span>
+        <span id="goal-text" class="goal-text">0 / 30</span>
+      </div>
+      <div class="goal-track">
+        <div id="goal-fill" class="goal-fill" style="width: 0%"></div>
+      </div>
+      <div class="score-info">
+        <span id="score-label" class="score-label">SCORE</span>
+        <span id="hud-score" class="score-val">0</span>
+      </div>
+    </section>
+
+    <!-- MAIN INTERACTIVE CANVAS STAGE (Hex Board + 3-Stack Tray + Particles) -->
+    <main class="stage-wrap">
+      <canvas id="game-canvas" class="game-canvas"></canvas>
+      <div id="combo-banner" class="combo-banner hidden" aria-live="polite"></div>
+      <div id="hint-pill" class="hint-pill"></div>
+    </main>
+
+    <!-- BOOSTER DOCK (Hammer, Refresh Tray, Bonus +1 Cell) -->
+    <footer class="booster-dock" aria-label="Boosters">
+      <button id="btn-hammer" class="booster-btn" type="button">
+        <span class="booster-icon" aria-hidden="true">🔨</span>
+        <span id="label-hammer" class="booster-label">Hammer</span>
+        <span id="badge-hammer" class="booster-badge">1</span>
+      </button>
+
+      <button id="btn-refresh" class="booster-btn" type="button">
+        <span class="booster-icon" aria-hidden="true">🔄</span>
+        <span id="label-refresh" class="booster-label">Refresh</span>
+        <span id="badge-refresh" class="booster-badge">1</span>
+      </button>
+
+      <button id="btn-bonus-cell" class="booster-btn booster-accent" type="button">
+        <span class="booster-icon" aria-hidden="true">⬡</span>
+        <span id="label-bonus-cell" class="booster-label">+1 Cell</span>
+        <span id="badge-bonus-cell" class="booster-badge">🎬</span>
+      </button>
+    </footer>
+
+    <!-- MODAL DRAWER (Themes, Daily Streak, Leaderboard) -->
+    <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-sheet">
+        <div class="modal-header">
+          <h2 id="modal-title" class="modal-title">THEMES</h2>
+          <button id="modal-close" class="modal-close" type="button" aria-label="Close">✕</button>
+        </div>
+        <div id="modal-body" class="modal-body"></div>
+      </div>
+    </div>
+
+    <!-- OVERLAY: LEVEL COMPLETE (Rewarded x2 Coins + Share + Next) -->
+    <div id="overlay-win" class="overlay-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="overlay-card win-card">
+        <div class="overlay-emblem" aria-hidden="true">👑</div>
+        <h2 id="win-title" class="overlay-title">LEVEL COMPLETE!</h2>
+        <p id="win-sub" class="overlay-sub"></p>
+        <div class="reward-pill">
+          <span class="coin-gem">◈</span>
+          <span id="win-coins">+40</span>
+        </div>
+        <div class="overlay-actions">
+          <button id="btn-win-double" class="cta-btn cta-rewarded btn-shimmer" type="button">
+            <span>🎬</span>
+            <span id="btn-win-double-text">Double ×2</span>
+          </button>
+          <button id="btn-win-share" class="cta-btn cta-share hidden" type="button">
+            <span>📣</span>
+            <span id="btn-win-share-text">Share Score</span>
+          </button>
+          <button id="btn-win-next" class="cta-btn cta-primary" type="button">Next Level</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- OVERLAY: BOARD FULL RESCUE -->
+    <div id="overlay-fail" class="overlay-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="overlay-card fail-card">
+        <div class="overlay-emblem" aria-hidden="true">💎</div>
+        <h2 id="fail-title" class="overlay-title fail-title">BOARD FULL!</h2>
+        <p id="fail-sub" class="overlay-sub"></p>
+        <div class="overlay-actions">
+          <button id="btn-fail-rescue" class="cta-btn cta-rewarded btn-shimmer" type="button">
+            <span>🎬</span>
+            <span id="btn-fail-rescue-text">Clear 3 Stacks</span>
+          </button>
+          <button id="btn-fail-retry" class="cta-btn cta-secondary" type="button">Retry Level</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- TOASTS -->
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  </div>
+
+  <script type="module" src="src/game.js"></script>
+</body>
+</html>
