@@ -454,7 +454,7 @@ export class GameUI {
       this.el.inviteDot.classList.toggle('hidden', !inviteReady);
     }
 
-    const showFav = showViral && !state.favoriteClaimed;
+    const showFav = Boolean(state.supportsFavorites) && !state.favoriteClaimed;
     this.el.btnFavorite.classList.toggle('hidden', !showFav);
     if (showFav) {
       this.el.btnFavorite.title = t('favorite_tooltip');
@@ -889,8 +889,12 @@ export class GameUI {
         this._renderChestsAndSkinsModal(body, this.state);
         break;
       case 'shop': {
-        const curLabel = this._getCurrencyLabel(this.state.currencyCode);
-        this.el.modalTitle.textContent = `${t('shop_title')} (${curLabel})`;
+        if (this.state.supportsPaidIAP) {
+          const curLabel = this._getCurrencyLabel(this.state.currencyCode);
+          this.el.modalTitle.textContent = `${t('shop_title')} (${curLabel})`;
+        } else {
+          this.el.modalTitle.textContent = t('shop_title');
+        }
         this._renderShopModal(body, this.state);
         break;
       }
@@ -1144,7 +1148,9 @@ export class GameUI {
       ? `👑 ${t('vip_active')}`
       : state.noAds
         ? `✓ ${t('no_ads_active')}`
-        : t('shop_yans_note');
+        : state.supportsPaidIAP
+          ? t('shop_yans_note')
+          : t('chests_subtitle');
     body.appendChild(note);
 
     const grid = document.createElement('div');
@@ -1156,6 +1162,19 @@ export class GameUI {
         ? `<span class="rarity-badge rarity-mythic">${t(`badge_${prod.badge}`)}</span>`
         : '';
 
+      const rewardDescParts = [];
+      if (!state.supportsPaidIAP) {
+        const r = prod.reward || {};
+        if (r.gold) rewardDescParts.push(`+${formatNum(r.gold)} ◈`);
+        if (r.shields) rewardDescParts.push(`+${r.shields} 🛡️`);
+        if (r.skinId) rewardDescParts.push(t(`skin_${r.skinId}`));
+        if (r.vip) rewardDescParts.push(t('vip_active'));
+      }
+      const descText =
+        !state.supportsPaidIAP && rewardDescParts.length > 0
+          ? rewardDescParts.join(' • ')
+          : t(`shop_${prod.id}_desc`);
+
       const card = document.createElement('div');
       card.className = `item-card ${prod.badge === 'vip' || prod.badge === 'best_value' ? 'rarity-mythic' : ''}`;
       card.innerHTML = `
@@ -1166,7 +1185,7 @@ export class GameUI {
               <span class="item-name">${t(`shop_${prod.id}_name`)}</span>
               ${badgeMarkup}
             </div>
-            <div class="item-desc">${t(`shop_${prod.id}_desc`)}</div>
+            <div class="item-desc">${descText}</div>
           </div>
         </div>
         <div class="item-actions"></div>
@@ -1179,6 +1198,16 @@ export class GameUI {
         btn.className = 'btn-card equipped-btn';
         btn.textContent = t('btn_owned');
         btn.disabled = true;
+      } else if (!state.supportsPaidIAP && prod.adFreeMode === 'rewarded') {
+        btn.className = 'btn-card rewarded-btn';
+        btn.textContent = t('btn_open_ad');
+        btn.disabled = state.adBusy;
+        btn.addEventListener('click', () => this.engine.buyShopProduct(prod.id));
+      } else if (!state.supportsPaidIAP && prod.adFreeMode === 'gold') {
+        btn.className = 'btn-card';
+        btn.textContent = `◈ ${formatNum(prod.goldPrice)}`;
+        btn.disabled = state.adBusy || state.gold < prod.goldPrice;
+        btn.addEventListener('click', () => this.engine.buyShopProduct(prod.id));
       } else {
         btn.className = 'btn-card';
         btn.textContent = this._formatProductPrice(prod, state);

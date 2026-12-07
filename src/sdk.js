@@ -9,6 +9,8 @@ export const LEADERBOARD_NAME = 'royal_vault_score';
 const SUPPORTED_LANGS = ['ru', 'en', 'tr', 'es', 'de', 'pt'];
 
 let _platform = 'mock'; // 'vk' | 'ok' | 'yandex' | 'mock'
+let _isVKBridgeOK = false; // true when VK Game is cross-published inside Odnoklassniki (vk_client=ok)
+let _supportsFavorites = false;
 let _mockCurrencyOverride = null; // optional ?platform=vk|ok preview in mock mode
 let _ysdk = null;
 let _player = null;
@@ -186,6 +188,21 @@ function awaitOKCallback(slot, triggerFn, timeoutMs = 45000) {
   });
 }
 
+function getActiveStorageKey() {
+  return _isVKBridgeOK || _platform === 'ok' ? `${SAVE_STORAGE_KEY}_ok` : SAVE_STORAGE_KEY;
+}
+
+function applyVKInsets({ topInset = null, bannerHeight = null } = {}) {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  if (topInset !== null && Number.isFinite(topInset)) {
+    root.style.setProperty('--vk-top-inset', `${Math.max(0, Math.round(topInset))}px`);
+  }
+  if (bannerHeight !== null && Number.isFinite(bannerHeight)) {
+    root.style.setProperty('--vk-banner-height', `${Math.max(0, Math.round(bannerHeight))}px`);
+  }
+}
+
 async function initVKAdapter(params) {
   const bridge = window.vkBridge;
   if (!bridge || typeof bridge.send !== 'function') return false;
@@ -195,20 +212,60 @@ async function initVKAdapter(params) {
     _platform = 'vk';
     _isMock = false;
 
+    // Detect VK Games auto-published inside Odnoklassniki (vk_client=ok)
+    const vkClient = String(params.get('vk_client') || '').toLowerCase();
+    const vkPlatform = String(params.get('vk_platform') || '').toLowerCase();
+    _isVKBridgeOK = vkClient === 'ok' || vkPlatform.includes('ok');
+
+    // Reserve safe top clearance for native VK/OK mobile floating capsule (••• | ×)
+    const isMobileClient =
+      vkPlatform.startsWith('mobile_') || vkPlatform === 'mobile_web' || vkPlatform === 'ipad';
+    if (isMobileClient) {
+      applyVKInsets({ topInset: 46 });
+    }
+
+    // VKWebAppAddToFavorites is unsupported on OK; verify support cleanly
+    if (_isVKBridgeOK) {
+      _supportsFavorites = false;
+    } else if (typeof bridge.supportsAsync === 'function') {
+      try {
+        _supportsFavorites = Boolean(await bridge.supportsAsync('VKWebAppAddToFavorites'));
+      } catch {
+        _supportsFavorites = true;
+      }
+    } else {
+      _supportsFavorites = true;
+    }
+
     const vkLang = params.get('vk_language');
     _detectedLang = vkLang ? normalizeLang(vkLang, 'ru') : 'ru';
 
     if (typeof bridge.subscribe === 'function') {
       bridge.subscribe((event) => {
         const type = event?.detail?.type;
+        const data = event?.detail?.data || {};
         if (type === 'VKWebAppViewHide') {
           if (_gameplayActive) gameplayStop();
           notifyVisibility(true);
         } else if (type === 'VKWebAppViewRestore') {
           if (!_adOpen && !isDocHidden()) notifyVisibility(false);
+        } else if (type === 'VKWebAppUpdateConfig') {
+          if (data.insets && typeof data.insets.top === 'number') {
+            applyVKInsets({ topInset: Math.max(data.insets.top, isMobileClient ? 44 : 0) });
+          }
+        } else if (type === 'VKWebAppBannerAdUpdated') {
+          const h = data.result === false ? 0 : Number(data.banner_height || 0);
+          applyVKInsets({ bannerHeight: h });
+        } else if (type === 'VKWebAppBannerAdClosedByUser') {
+          applyVKInsets({ bannerHeight: 0 });
         }
       });
     }
+
+    // Warm up VK/OK native ads availability cache (recommended by VK moderation guide)
+    bridge.send('VKWebAppCheckNativeAds', { ad_format: 'reward' }).catch(() => {});
+    bridge.send('VKWebAppCheckNativeAds', { ad_format: 'interstitial' }).catch(() => {});
+
     return true;
   } catch (err) {
     console.warn('[SDK] VKWebAppInit failed:', err);
@@ -348,9 +405,11 @@ export async function initSDK() {
       lang: _detectedLang,
       isMock: _isMock,
       lbAvailable: Boolean(_leaderboards),
-      paymentsAvailable: Boolean(_payments || _platform === 'vk' || _platform === 'ok'),
+      paymentsAvailable: Boolean(_payments || _platform === 'yandex'),
       currencyCode: getCurrencyCode(),
       supportsSocialViral: supportsSocialViral(),
+      supportsFavorites: supportsFavorites(),
+      supportsPaidIAP: supportsPaidIAP(),
     };
   }
 
@@ -410,10 +469,25 @@ export async function initSDK() {
     lang: _detectedLang,
     isMock: _isMock,
     lbAvailable: Boolean(_leaderboards),
-    paymentsAvailable: Boolean(_payments || _platform === 'vk' || _platform === 'ok'),
+    paymentsAvailable: Boolean(_payments || _platform === 'yandex'),
     currencyCode: getCurrencyCode(),
     supportsSocialViral: supportsSocialViral(),
+    supportsFavorites: supportsFavorites(),
+    supportsPaidIAP: supportsPaidIAP(),
   };
+}
+
+export function supportsFavorites() {
+  if (_platform === 'vk') return _supportsFavorites && !_isVKBridgeOK;
+  if (_platform === 'mock') return _mockCurrencyOverride !== 'yandex' && _mockCurrencyOverride !== 'ok';
+  return false;
+}
+
+export function supportsPaidIAP() {
+  // Pure ad-monetized v1.0 for VK & OK (VKWebAppShowOrderBox requires a payments callback backend).
+  // Yandex Games supports serverless client-side payments via ysdk.getPayments().
+  if (_platform === 'yandex') return Boolean(_payments);
+  return false;
 }
 
 export function getPlatform() {
@@ -435,6 +509,7 @@ export function supportsSocialViral() {
 }
 
 export function getCurrencyCode() {
+  if (_platform === 'vk' && _isVKBridgeOK) return 'OK';
   const effective = _platform === 'mock' && _mockCurrencyOverride ? _mockCurrencyOverride : _platform;
   if (effective === 'vk') return 'VK_VOTES';
   if (effective === 'ok') return 'OK';
@@ -504,13 +579,22 @@ export function showFullscreenAdv({ onClose, onError, onOpen } = {}) {
     } catch {}
   };
 
-  // VK Bridge interstitial
+  // VK Bridge interstitial (works automatically in both VK and OK cross-published apps)
   if (_platform === 'vk' && _vkBridge) {
     enterAd();
     _vkBridge
-      .send('VKWebAppShowNativeAds', { ad_format: 'interstitial' })
-      .then((res) => exitAd(Boolean(res?.result)))
-      .catch((err) => failAd(err));
+      .send('VKWebAppCheckNativeAds', { ad_format: 'interstitial' })
+      .catch(() => ({ result: true }))
+      .then((check) => {
+        if (check && check.result === false) {
+          failAd('no_ad_fill');
+          return;
+        }
+        return _vkBridge
+          .send('VKWebAppShowNativeAds', { ad_format: 'interstitial' })
+          .then((res) => exitAd(Boolean(res?.result)))
+          .catch((err) => failAd(err));
+      });
     return;
   }
 
@@ -593,23 +677,32 @@ export function showRewardedVideo({ onRewarded, onClose, onError, onOpen } = {})
     } catch {}
   };
 
-  // VK Bridge Rewarded Video
+  // VK Bridge Rewarded Video (pre-checks availability per VK moderation guidelines)
   if (_platform === 'vk' && _vkBridge) {
     enterAd();
     _vkBridge
-      .send('VKWebAppShowNativeAds', { ad_format: 'reward' })
-      .then((res) => {
-        if (res && res.result === true) {
-          rewarded = true;
-          try {
-            onRewarded?.();
-          } catch {}
-          exitAd();
-        } else {
-          failAd('not_rewarded');
+      .send('VKWebAppCheckNativeAds', { ad_format: 'reward' })
+      .catch(() => ({ result: true }))
+      .then((check) => {
+        if (check && check.result === false) {
+          failAd('no_ad_fill');
+          return;
         }
-      })
-      .catch((err) => failAd(err));
+        return _vkBridge
+          .send('VKWebAppShowNativeAds', { ad_format: 'reward' })
+          .then((res) => {
+            if (res && res.result === true) {
+              rewarded = true;
+              try {
+                onRewarded?.();
+              } catch {}
+              exitAd();
+            } else {
+              failAd('not_rewarded');
+            }
+          })
+          .catch((err) => failAd(err));
+      });
     return;
   }
 
@@ -700,9 +793,10 @@ export async function saveCloudData(obj) {
   const payload = { ...obj, updatedAt: Date.now() };
   const serialized = JSON.stringify(payload);
 
+  const storageKey = getActiveStorageKey();
   try {
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(SAVE_STORAGE_KEY, serialized);
+      localStorage.setItem(storageKey, serialized);
     }
   } catch (err) {
     console.warn('[SDK] localStorage save failed:', err);
@@ -712,7 +806,7 @@ export async function saveCloudData(obj) {
   if (_platform === 'vk' && _vkBridge) {
     try {
       await _vkBridge.send('VKWebAppStorageSet', {
-        key: SAVE_STORAGE_KEY,
+        key: storageKey,
         value: serialized,
       });
     } catch (err) {
@@ -748,10 +842,11 @@ export async function saveCloudData(obj) {
 }
 
 export async function loadCloudData() {
+  const storageKey = getActiveStorageKey();
   let localData = null;
   try {
     if (typeof localStorage !== 'undefined') {
-      const raw = localStorage.getItem(SAVE_STORAGE_KEY);
+      const raw = localStorage.getItem(storageKey);
       if (raw) localData = JSON.parse(raw);
     }
   } catch (err) {
@@ -762,7 +857,7 @@ export async function loadCloudData() {
 
   if (_platform === 'vk' && _vkBridge) {
     try {
-      const res = await _vkBridge.send('VKWebAppStorageGet', { keys: [SAVE_STORAGE_KEY] });
+      const res = await _vkBridge.send('VKWebAppStorageGet', { keys: [storageKey] });
       const raw = res?.keys?.[0]?.value;
       if (raw) cloudData = JSON.parse(raw);
     } catch (err) {
@@ -1048,10 +1143,15 @@ export async function shareScore(amount, streak, customMessage = '') {
 
   if (_platform === 'vk' && _vkBridge) {
     try {
+      if (_isVKBridgeOK) {
+        // In Odnoklassniki via VK Bridge, VKWebAppShowWallPostBox is unsupported; use VKWebAppShare with no VK links
+        const res = await _vkBridge.send('VKWebAppShare', {});
+        return { ok: Boolean(res?.result !== false), isMock: false };
+      }
       const res = await _vkBridge.send('VKWebAppShowWallPostBox', { message: text });
       return { ok: Boolean(res?.post_id || res), isMock: false };
     } catch (err) {
-      console.warn('[SDK] VKWebAppShowWallPostBox cancelled/failed:', err);
+      console.warn('[SDK] VK share cancelled/failed:', err);
       return { ok: false, error: err?.message || 'cancelled' };
     }
   }
@@ -1081,6 +1181,9 @@ export async function shareScore(amount, streak, customMessage = '') {
 
 export async function addToFavorites() {
   if (_platform === 'vk' && _vkBridge) {
+    if (_isVKBridgeOK || !_supportsFavorites) {
+      return { ok: false, error: 'unsupported' };
+    }
     try {
       const res = await _vkBridge.send('VKWebAppAddToFavorites');
       return { ok: Boolean(res?.result !== false), isMock: false };

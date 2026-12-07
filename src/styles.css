@@ -104,9 +104,9 @@ button:focus-visible {
   align-items: center;
   justify-content: space-between;
   padding:
-    max(6px, env(safe-area-inset-top))
+    max(6px, env(safe-area-inset-top), var(--vk-top-inset, 0px))
     max(8px, env(safe-area-inset-right))
-    max(6px, env(safe-area-inset-bottom))
+    calc(max(6px, env(safe-area-inset-bottom)) + var(--vk-banner-height, 0px))
     max(8px, env(safe-area-inset-left));
   background: radial-gradient(ellipse at 50% 38%, #0d3a2c 0%, var(--bg-vault-felt) 48%, var(--bg-vault-deep) 100%);
   overflow: hidden;

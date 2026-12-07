@@ -180,6 +180,8 @@ export class GameEngine {
       _stepBasePotBeforeUpgrade: 0,
 
       // Social / Viral progression (VK & OK)
+      supportsFavorites: false,
+      supportsPaidIAP: false,
       lastInviteAt: 0,
       favoriteClaimed: false,
 
@@ -327,6 +329,8 @@ export class GameEngine {
       platform: s.platform,
       currencyCode: s.currencyCode,
       supportsSocialViral: s.supportsSocialViral,
+      supportsFavorites: s.supportsFavorites,
+      supportsPaidIAP: s.supportsPaidIAP,
       lang: s.lang,
       muted: s.muted,
       isMockSDK: s.isMockSDK,
@@ -526,6 +530,14 @@ export class GameEngine {
       typeof sdkInfo.supportsSocialViral === 'boolean'
         ? sdkInfo.supportsSocialViral
         : Boolean(this.sdk.supportsSocialViral?.());
+    this._state.supportsFavorites =
+      typeof sdkInfo.supportsFavorites === 'boolean'
+        ? sdkInfo.supportsFavorites
+        : Boolean(this.sdk.supportsFavorites?.());
+    this._state.supportsPaidIAP =
+      typeof sdkInfo.supportsPaidIAP === 'boolean'
+        ? sdkInfo.supportsPaidIAP
+        : Boolean(this.sdk.supportsPaidIAP?.());
     this._state.isMockSDK = sdkInfo.isMock;
     this._state.lang = setLang(sdkInfo.lang);
 
@@ -571,11 +583,14 @@ export class GameEngine {
       this.sdk.hideBannerAdv?.();
     }
 
-    // Load shop catalog prices
+    // Load shop catalog prices (filters paid-only items when running in serverless ad-monetized VK/OK mode)
+    const activeProducts = this._state.supportsPaidIAP
+      ? SHOP_PRODUCTS
+      : SHOP_PRODUCTS.filter((p) => p.adFreeMode !== 'hidden');
     try {
-      const catalog = await this.sdk.getPurchasesCatalog();
+      const catalog = this._state.supportsPaidIAP ? await this.sdk.getPurchasesCatalog() : [];
       const byId = Array.isArray(catalog) ? Object.fromEntries(catalog.map((c) => [c.id, c])) : {};
-      this._state.shopCatalog = SHOP_PRODUCTS.map((p) => {
+      this._state.shopCatalog = activeProducts.map((p) => {
         const remote = byId[p.id];
         const formatted = this._formatCurrencyPrice(p, remote);
         return {
@@ -585,7 +600,7 @@ export class GameEngine {
         };
       });
     } catch {
-      this._state.shopCatalog = SHOP_PRODUCTS.map((p) => ({
+      this._state.shopCatalog = activeProducts.map((p) => ({
         ...p,
         ...this._formatCurrencyPrice(p, null),
         _remotePrice: null,
@@ -1338,11 +1353,85 @@ export class GameEngine {
     return true;
   }
 
+  _grantShopProductReward(productId, product) {
+    const s = this._state;
+    const r = product.reward || {};
+    if (r.gold) {
+      s.gold += r.gold;
+      s.stats.totalGoldEarned += r.gold;
+    }
+    if (r.shields) s.shields += r.shields;
+    if (r.noAds) {
+      s.noAds = true;
+      this.sdk.hideBannerAdv?.();
+    }
+    if (r.vip) {
+      s.vip = true;
+      if (r.noAds) {
+        s.noAds = true;
+        this.sdk.hideBannerAdv?.();
+      }
+    }
+    if (r.skinId && SKIN_BY_ID[r.skinId]) {
+      if (!s.ownedSkins.includes(r.skinId)) s.ownedSkins.push(r.skinId);
+      s.activeSkin = r.skinId;
+    }
+    if (product.permanent && !s.purchasedProducts.includes(productId)) {
+      s.purchasedProducts.push(productId);
+    }
+
+    this.audio?.playPurchase?.();
+    this._emit('shop_purchased', { productId, reward: r });
+    this._emit('toast', { key: 'toast_purchased' });
+    this._scheduleSave();
+    this._notify();
+  }
+
   async buyShopProduct(productId) {
     const s = this._state;
     const product = SHOP_PRODUCT_BY_ID[productId];
     if (!product || s.adBusy) return false;
     if (product.permanent && s.purchasedProducts.includes(productId)) {
+      return false;
+    }
+
+    // Serverless Ad + Gold Vault Shop mode (VK & OK v1.0 moderation-safe: 0 broken payment callbacks)
+    if (!s.supportsPaidIAP) {
+      if (product.adFreeMode === 'rewarded') {
+        s.adBusy = true;
+        this._notify();
+        this.sdk.showRewardedVideo({
+          onRewarded: () => {
+            s.adBusy = false;
+            this._grantShopProductReward(productId, product);
+          },
+          onClose: (rewarded) => {
+            if (!rewarded) {
+              s.adBusy = false;
+              this._notify();
+            }
+          },
+          onError: () => {
+            s.adBusy = false;
+            this._emit('toast', { key: 'toast_ad_unavailable' });
+            this._notify();
+          },
+        });
+        return true;
+      }
+
+      if (product.adFreeMode === 'gold') {
+        const cost = Number(product.goldPrice || 0);
+        if (s.gold < cost) {
+          this._emit('toast', { key: 'toast_not_enough_gold' });
+          this._notify();
+          return false;
+        }
+        s.gold -= cost;
+        this._grantShopProductReward(productId, product);
+        return true;
+      }
+
       return false;
     }
 
@@ -1361,34 +1450,7 @@ export class GameEngine {
         return false;
       }
 
-      const r = product.reward || {};
-      if (r.gold) {
-        s.gold += r.gold;
-        s.stats.totalGoldEarned += r.gold;
-      }
-      if (r.shields) s.shields += r.shields;
-      if (r.noAds) {
-        s.noAds = true;
-        this.sdk.hideBannerAdv?.();
-      }
-      if (r.vip) {
-        s.vip = true;
-        s.noAds = true;
-        this.sdk.hideBannerAdv?.();
-      }
-      if (r.skinId && SKIN_BY_ID[r.skinId]) {
-        if (!s.ownedSkins.includes(r.skinId)) s.ownedSkins.push(r.skinId);
-        s.activeSkin = r.skinId;
-      }
-      if (product.permanent && !s.purchasedProducts.includes(productId)) {
-        s.purchasedProducts.push(productId);
-      }
-
-      this.audio?.playPurchase?.();
-      this._emit('shop_purchased', { productId, reward: r });
-      this._emit('toast', { key: 'toast_purchased' });
-      this._scheduleSave();
-      this._notify();
+      this._grantShopProductReward(productId, product);
       return true;
     } catch {
       s.adBusy = false;
