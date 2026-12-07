@@ -159,11 +159,31 @@ function makeAdLifecycle({ onOpen, onClose, onError }) {
 // Platform Initializers
 // ============================================================================
 
+function withTimeout(promise, ms = 1800, label = 'timeout') {
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((_, reject) => setTimeout(() => reject(new Error(label)), ms)),
+  ]);
+}
+
 async function initVKOrOK(params) {
   const bridge = window.vkBridge;
   if (!bridge || typeof bridge.send !== 'function') return false;
+
+  // Only invoke VKWebAppInit when genuinely running inside VK / OK iframe or mobile WebView
+  const inIframe = typeof window !== 'undefined' && window.self !== window.top;
+  const isInVKContext =
+    params.has('vk_app_id') ||
+    params.has('vk_user_id') ||
+    params.has('vk_platform') ||
+    params.has('vk_client') ||
+    (typeof bridge.isEmbedded === 'function' && bridge.isEmbedded()) ||
+    (typeof bridge.isWebView === 'function' && bridge.isWebView()) ||
+    inIframe;
+  if (!isInVKContext) return false;
+
   try {
-    await bridge.send('VKWebAppInit');
+    await withTimeout(bridge.send('VKWebAppInit'), 1800, 'VKWebAppInit timeout');
     _vkBridge = bridge;
     const vkClient = (params.get('vk_client') || '').toLowerCase();
     _platform = vkClient === 'ok' ? 'ok' : 'vk';
@@ -181,8 +201,10 @@ async function initVKOrOK(params) {
 
     // Detect Favorites support cleanly via supportsAsync
     try {
-      if (typeof bridge.supportsAsync === 'function') {
-        _supportsFavorites = Boolean(await bridge.supportsAsync('VKWebAppAddToFavorites'));
+      if (_platform === 'ok') {
+        _supportsFavorites = false;
+      } else if (typeof bridge.supportsAsync === 'function') {
+        _supportsFavorites = Boolean(await withTimeout(bridge.supportsAsync('VKWebAppAddToFavorites'), 1200));
       } else if (typeof bridge.supports === 'function') {
         _supportsFavorites = Boolean(bridge.supports('VKWebAppAddToFavorites'));
       } else {
@@ -220,7 +242,7 @@ async function initPlaygama() {
   const b = window.bridge;
   if (!b || typeof b.initialize !== 'function') return false;
   try {
-    await b.initialize();
+    await withTimeout(b.initialize(), 2500, 'Playgama init timeout');
     _playgama = b;
     _platform = 'playgama';
     _isMock = false;
@@ -251,7 +273,7 @@ async function initCrazyGames() {
   if (!sdk) return false;
   try {
     if (typeof sdk.init === 'function') {
-      await sdk.init();
+      await withTimeout(sdk.init(), 2500, 'CrazyGames init timeout');
     }
     _cgSDK = sdk;
     _platform = 'crazygames';
@@ -1018,11 +1040,15 @@ export async function loadData(key) {
   let cloudData = null;
   try {
     if ((_platform === 'vk' || _platform === 'ok') && _vkBridge) {
-      const res = await _vkBridge.send('VKWebAppStorageGet', { keys: [fullKey] });
+      const res = await withTimeout(
+        _vkBridge.send('VKWebAppStorageGet', { keys: [fullKey] }),
+        2000,
+        'VKWebAppStorageGet timeout'
+      );
       const raw = res?.keys?.[0]?.value;
       if (raw) cloudData = JSON.parse(raw);
     } else if (_platform === 'playgama' && _playgama?.storage?.get) {
-      const res = await _playgama.storage.get(fullKey);
+      const res = await withTimeout(_playgama.storage.get(fullKey), 2000, 'Playgama storage timeout');
       if (typeof res === 'string') cloudData = JSON.parse(res);
       else if (res && typeof res === 'object') cloudData = res;
     } else if (_platform === 'crazygames' && _cgSDK?.data?.getItem) {
@@ -1032,7 +1058,7 @@ export async function loadData(key) {
       const raw = window.GamePix.localStorage.getItem(fullKey);
       if (raw) cloudData = JSON.parse(raw);
     } else if (_platform === 'fbinstant' && window.FBInstant?.player?.getDataAsync) {
-      const res = await window.FBInstant.player.getDataAsync([fullKey]);
+      const res = await withTimeout(window.FBInstant.player.getDataAsync([fullKey]), 2000, 'FB storage timeout');
       if (res?.[fullKey]) cloudData = JSON.parse(res[fullKey]);
     } else if (_platform === 'yandex' && _yPlayer?.getData) {
       const res = await _yPlayer.getData([fullKey]);

@@ -203,11 +203,30 @@ function applyVKInsets({ topInset = null, bannerHeight = null } = {}) {
   }
 }
 
+function withTimeout(promise, ms = 1800, label = 'timeout') {
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((_, reject) => setTimeout(() => reject(new Error(label)), ms)),
+  ]);
+}
+
 async function initVKAdapter(params) {
   const bridge = window.vkBridge;
   if (!bridge || typeof bridge.send !== 'function') return false;
+
+  const inIframe = typeof window !== 'undefined' && window.self !== window.top;
+  const isInVKContext =
+    params.has('vk_app_id') ||
+    params.has('vk_user_id') ||
+    params.has('vk_platform') ||
+    params.has('vk_client') ||
+    (typeof bridge.isEmbedded === 'function' && bridge.isEmbedded()) ||
+    (typeof bridge.isWebView === 'function' && bridge.isWebView()) ||
+    inIframe;
+  if (!isInVKContext) return false;
+
   try {
-    await bridge.send('VKWebAppInit');
+    await withTimeout(bridge.send('VKWebAppInit'), 1800, 'VKWebAppInit timeout');
     _vkBridge = bridge;
     _platform = 'vk';
     _isMock = false;
@@ -857,7 +876,11 @@ export async function loadCloudData() {
 
   if (_platform === 'vk' && _vkBridge) {
     try {
-      const res = await _vkBridge.send('VKWebAppStorageGet', { keys: [storageKey] });
+      const res = await withTimeout(
+        _vkBridge.send('VKWebAppStorageGet', { keys: [storageKey] }),
+        2000,
+        'VKWebAppStorageGet timeout'
+      );
       const raw = res?.keys?.[0]?.value;
       if (raw) cloudData = JSON.parse(raw);
     } catch (err) {
